@@ -565,11 +565,18 @@ inline fn atLeast(comptime fork: ?primitives.SpecId, spec: primitives.SpecId, co
     return primitives.isEnabledIn(spec, at);
 }
 
+/// `fork`'s instruction table, built at compile time.
+fn forkTable(comptime fork: primitives.SpecId) InstructionTable {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        return protocol_schedule.makeInstructionTable(fork);
+    }
+}
+
 /// Static gas of `op` under `fork`, from that fork's instruction table.
 fn forkStaticGas(comptime fork: primitives.SpecId, comptime op: u8) u64 {
     comptime {
-        @setEvalBranchQuota(100_000);
-        const t = protocol_schedule.makeInstructionTable(fork);
+        const t = forkTable(fork);
         if (t[op].func == &opUnknown) @compileError("opcode not enabled in this fork");
         return t[op].static_gas;
     }
@@ -1170,13 +1177,25 @@ fn runDispatch(
             if (check_pending and self.pending != .none) return;
             continue :sw opcodeAt(code, r.pc);
         },
-        // Cold path: table lookup + indirect call. Fork-gated opcodes (TLOAD/TSTORE
-        // etc.) get opUnknown on old forks from the table.
+        // Cold path. Per-fork instance: a direct call to that fork's handler with its static
+        // gas folded. Generic instance: table lookup + indirect call (fork-gated opcodes get
+        // opUnknown on old forks from the table).
         // Naming every cold value explicitly (rather than using `else`) keeps the jump
         // table dense over the whole u8 domain — no upper-bound compare needed.
-        0x04...0x0f, 0x1f, 0x20...0x2f, 0x32, 0x37, 0x39, 0x3a, 0x3c, 0x3e, 0x40...0x46, 0x48, 0x4a...0x4f, 0xa0...0xf0, 0xf3, 0xf5...0xf9, 0xfb...0xff => |op| {
+        inline 0x04...0x0f, 0x1f, 0x20...0x2f, 0x32, 0x37, 0x39, 0x3a, 0x3c, 0x3e, 0x40...0x46, 0x48, 0x4a...0x4f, 0xa0...0xf0, 0xf3, 0xf5...0xf9, 0xfb...0xff => |op| {
             r.pc += 1;
-            if (!coldReg(self, table, ctx, op, &r)) return;
+            if (fork) |f| {
+                const e = comptime forkTable(f)[op];
+                if (!charge(self, &r, e.static_gas)) return;
+                spill(self, &r);
+                switch (op) {
+                    0xF0 => opcodes.call_ops.createFor(f, ctx),
+                    0xF5 => opcodes.call_ops.create2For(f, ctx),
+                    else => e.func(ctx),
+                }
+                reload(self, &r);
+                if (!self.bytecode.isNotEnd()) return;
+            } else if (!coldReg(self, table, ctx, op, &r)) return;
             // Only the cold path can suspend the frame, so this is the one arm
             // that has to re-check `pending`.
             if (self.bytecode.isNotEnd() and (!check_pending or self.pending == .none))

@@ -417,6 +417,11 @@ pub fn opStaticcall(ctx: *InstructionContext) void {
 /// CREATE (0xF0): Create a new contract.
 /// Stack: [value, offset, size] -> [addr]
 pub fn opCreate(ctx: *InstructionContext) void {
+    createFor(null, ctx);
+}
+
+/// CREATE for one fork (comptime) or for the frame's spec (null).
+pub fn createFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -432,7 +437,7 @@ pub fn opCreate(ctx: *InstructionContext) void {
     const size = stack.peekUnsafe(2);
     stack.shrinkUnsafe(3);
 
-    const spec = ctx.interpreter.runtime_flags.spec_id;
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
 
     // Static-context check first, before any gas is charged — the reference create/create2
     // opcodes raise WriteInStaticContext before init-code cost and the NEW_ACCOUNT state-gas
@@ -581,6 +586,11 @@ pub fn opCreate(ctx: *InstructionContext) void {
 /// CREATE2 (0xF5): Create a new contract with deterministic address.
 /// Stack: [value, offset, size, salt] -> [addr]
 pub fn opCreate2(ctx: *InstructionContext) void {
+    create2For(null, ctx);
+}
+
+/// CREATE2 for one fork (comptime) or for the frame's spec (null).
+pub fn create2For(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -597,7 +607,7 @@ pub fn opCreate2(ctx: *InstructionContext) void {
     const salt = stack.peekUnsafe(3);
     stack.shrinkUnsafe(4);
 
-    const spec = ctx.interpreter.runtime_flags.spec_id;
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
 
     // Static-context check first, before any gas is charged (reference raises
     // WriteInStaticContext before init-code cost and the NEW_ACCOUNT state-gas charge).
