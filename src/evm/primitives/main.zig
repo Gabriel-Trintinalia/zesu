@@ -327,6 +327,12 @@ pub fn isEnabledIn(self: SpecId, other: SpecId) bool {
     return @intFromEnum(self) >= @intFromEnum(other);
 }
 
+/// The spec a handler runs under: `fork` when the caller was compiled for one fork (the value
+/// is then comptime-known and every `isEnabledIn` on it folds), else the frame's `runtime` spec.
+pub inline fn specFor(comptime fork: ?SpecId, runtime: SpecId) SpecId {
+    return fork orelse runtime;
+}
+
 /// String identifiers for hardforks.
 pub const HardforkName = struct {
     pub const FRONTIER = "Frontier";

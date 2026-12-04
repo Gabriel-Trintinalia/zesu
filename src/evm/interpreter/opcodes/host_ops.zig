@@ -15,6 +15,12 @@ const alloc_mod = @import("zesu_allocator");
 /// Stack: [addr] -> [balance]
 /// Gas: pre-Berlin 400 static; Berlin+ dynamic warm/cold
 pub fn opBalance(ctx: *InstructionContext) void {
+    balanceFor(null, ctx);
+}
+
+/// BALANCE for one fork (comptime) or for the frame's spec (null).
+pub fn balanceFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -31,8 +37,8 @@ pub fn opBalance(ctx: *InstructionContext) void {
     // Post-Berlin: charge dynamic warm/cold cost BEFORE loading the account.
     // This prevents loading the account from the database when the opcode runs OOG,
     // which would incorrectly add the address to the EIP-7928 block access list.
-    if (primitives.isEnabledIn(ctx.interpreter.runtime_flags.spec_id, .berlin)) {
-        const dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(ctx.interpreter.runtime_flags.spec_id) else gas_costs.WARM_ACCOUNT_ACCESS;
+    if (primitives.isEnabledIn(spec, .berlin)) {
+        const dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(spec) else gas_costs.WARM_ACCOUNT_ACCESS;
         if (!ctx.interpreter.gas.spend(dyn_gas)) {
             ctx.interpreter.halt(.out_of_gas);
             return;
@@ -71,6 +77,12 @@ pub fn opSelfbalance(ctx: *InstructionContext) void {
 /// Stack: [addr] -> [size]
 /// Gas: pre-Berlin 700 static; Berlin+ dynamic warm/cold
 pub fn opExtcodesize(ctx: *InstructionContext) void {
+    extcodesizeFor(null, ctx);
+}
+
+/// EXTCODESIZE for one fork (comptime) or for the frame's spec (null).
+pub fn extcodesizeFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -85,11 +97,11 @@ pub fn opExtcodesize(ctx: *InstructionContext) void {
     const addr = host_module.u256ToAddress(addr_val);
 
     // Post-Berlin: charge dynamic warm/cold cost BEFORE loading the code.
-    if (primitives.isEnabledIn(ctx.interpreter.runtime_flags.spec_id, .berlin)) {
-        var dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(ctx.interpreter.runtime_flags.spec_id) else gas_costs.WARM_ACCOUNT_ACCESS;
+    if (primitives.isEnabledIn(spec, .berlin)) {
+        var dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(spec) else gas_costs.WARM_ACCOUNT_ACCESS;
         // EIP-8038 (Amsterdam+): EXTCODESIZE is charged an additional WARM_ACCESS
         // on top of the cold/warm access cost (unlike BALANCE / EXTCODEHASH).
-        if (primitives.isEnabledIn(ctx.interpreter.runtime_flags.spec_id, .amsterdam)) dyn_gas += gas_costs.WARM_ACCOUNT_ACCESS;
+        if (primitives.isEnabledIn(spec, .amsterdam)) dyn_gas += gas_costs.WARM_ACCOUNT_ACCESS;
         if (!ctx.interpreter.gas.spend(dyn_gas)) {
             ctx.interpreter.halt(.out_of_gas);
             return;
@@ -203,6 +215,12 @@ pub fn opExtcodecopy(ctx: *InstructionContext) void {
 /// Stack: [addr] -> [hash]
 /// Gas: Istanbul: 700 static; Berlin+ dynamic warm/cold
 pub fn opExtcodehash(ctx: *InstructionContext) void {
+    extcodehashFor(null, ctx);
+}
+
+/// EXTCODEHASH for one fork (comptime) or for the frame's spec (null).
+pub fn extcodehashFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -217,8 +235,8 @@ pub fn opExtcodehash(ctx: *InstructionContext) void {
     const addr = host_module.u256ToAddress(addr_val);
 
     // Post-Berlin: charge dynamic warm/cold cost BEFORE loading the code hash.
-    if (primitives.isEnabledIn(ctx.interpreter.runtime_flags.spec_id, .berlin)) {
-        const dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(ctx.interpreter.runtime_flags.spec_id) else gas_costs.WARM_ACCOUNT_ACCESS;
+    if (primitives.isEnabledIn(spec, .berlin)) {
+        const dyn_gas: u64 = if (h.isAddressCold(addr)) gas_costs.coldAccountAccess(spec) else gas_costs.WARM_ACCOUNT_ACCESS;
         if (!ctx.interpreter.gas.spend(dyn_gas)) {
             ctx.interpreter.halt(.out_of_gas);
             return;
@@ -269,6 +287,11 @@ pub fn opBlockhash(ctx: *InstructionContext) void {
 /// Stack: [key] -> [value]
 /// Gas: dynamic based on cold/warm and spec
 pub fn opSload(ctx: *InstructionContext) void {
+    sloadFor(null, ctx);
+}
+
+/// SLOAD for one fork (comptime) or for the frame's spec (null).
+pub fn sloadFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -281,7 +304,7 @@ pub fn opSload(ctx: *InstructionContext) void {
 
     const key = stack.peekUnsafe(0);
     const self_addr = ctx.interpreter.input.target;
-    const spec = ctx.interpreter.runtime_flags.spec_id;
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
 
     // Dynamic gas for Berlin+ (static_gas is 0 for Berlin+).
     // Charge BEFORE loading to avoid a DB read on OOG (EIP-7928 BAL correctness).
@@ -314,6 +337,11 @@ pub fn opSload(ctx: *InstructionContext) void {
 /// Stack: [key, value] -> []
 /// Gas: complex EIP-2200/EIP-2929 calculation
 pub fn opSstore(ctx: *InstructionContext) void {
+    sstoreFor(null, ctx);
+}
+
+/// SSTORE for one fork (comptime) or for the frame's spec (null).
+pub fn sstoreFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -336,7 +364,7 @@ pub fn opSstore(ctx: *InstructionContext) void {
     stack.shrinkUnsafe(2);
 
     const self_addr = ctx.interpreter.input.target;
-    const spec = ctx.interpreter.runtime_flags.spec_id;
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
 
     // EIP-2200 (Istanbul+): SSTORE must not execute when gas_remaining <= CALL_STIPEND.
     // This prevents a callee that received only the 2300-gas stipend from mutating storage.
@@ -367,7 +395,8 @@ pub fn opSstore(ctx: *InstructionContext) void {
 
     // Compute gas cost using EIP-2200/EIP-2929/EIP-8037 rules
     const block_gas_limit = h.block.gas_limit;
-    const sstore_gas = gas_costs.getSstoreCost(spec, result.original, result.current, result.new, result.is_cold, block_gas_limit);
+    // Inlined in a per-fork instance so the schedule branch folds away.
+    const sstore_gas = @call(if (fork != null) .always_inline else .auto, gas_costs.getSstoreCost, .{ spec, result.original, result.current, result.new, result.is_cold, block_gas_limit });
 
     if (!ctx.interpreter.gas.spend(sstore_gas.gas_cost)) {
         ctx.interpreter.halt(.out_of_gas);

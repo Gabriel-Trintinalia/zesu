@@ -22,11 +22,14 @@ const PendingCreateData = interp_mod.PendingCreateData;
 /// Stack layout (from top):
 ///   CALL/CALLCODE (7 items): gas, addr, value, argsOff, argsSize, retOff, retSize
 ///   DELEGATECALL/STATICCALL (6 items): gas, addr, argsOff, argsSize, retOff, retSize
-fn callImpl(
+/// `fork` is the spec a per-fork dispatch instance was compiled for (null: the frame's spec).
+pub fn callImpl(
+    comptime fork: ?primitives.SpecId,
     ctx: *InstructionContext,
     comptime has_value: bool,
     comptime scheme: CallScheme,
 ) void {
+    const gas_call: std.builtin.CallModifier = if (fork != null) .always_inline else .auto;
     const h = ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
@@ -48,7 +51,7 @@ fn callImpl(
     const ret_size = if (has_value) stack.peekUnsafe(6) else stack.peekUnsafe(5);
     stack.shrinkUnsafe(stack_items);
 
-    const spec = ctx.interpreter.runtime_flags.spec_id;
+    const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
     const is_static = ctx.interpreter.runtime_flags.is_static;
 
     // Static call constraint per EIP-214: CALL with non-zero value is forbidden in
@@ -111,7 +114,7 @@ fn callImpl(
     // precedes the state access, so an unaffordable target is never read and needs no witness
     // proof. Assuming the account exists keeps the bound under the exact cost, so this only
     // fires when the call runs out of gas either way.
-    const min_cost = gas_costs.getCallGasCost(spec, pre_is_cold, transfers_value, true);
+    const min_cost = @call(gas_call, gas_costs.getCallGasCost, .{ spec, pre_is_cold, transfers_value, true });
     if (ctx.interpreter.gas.remaining < min_cost) {
         ctx.interpreter.halt(.out_of_gas);
         return;
@@ -143,7 +146,7 @@ fn callImpl(
     }
 
     // Base call cost (warm/cold + value transfer + new account + EIP-7702 delegation target access)
-    const call_cost_no_delegation = gas_costs.getCallGasCost(spec, is_cold, transfers_value, account_exists);
+    const call_cost_no_delegation = @call(gas_call, gas_costs.getCallGasCost, .{ spec, is_cold, transfers_value, account_exists });
     const base_cost = call_cost_no_delegation + delegation_gas;
 
     // Determine forwarded gas (EIP-150 introduces 63/64 rule; pre-EIP-150 uses all remaining).
@@ -390,25 +393,25 @@ pub fn resumeCreate(interp: *Interpreter, result: host_module.CreateResult) void
 /// CALL (0xF1): Call a contract.
 /// Stack: [gas, addr, value, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opCall(ctx: *InstructionContext) void {
-    callImpl(ctx, true, .call);
+    callImpl(null, ctx, true, .call);
 }
 
 /// CALLCODE (0xF2): Call with current contract's storage context.
 /// Stack: [gas, addr, value, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opCallcode(ctx: *InstructionContext) void {
-    callImpl(ctx, true, .callcode);
+    callImpl(null, ctx, true, .callcode);
 }
 
 /// DELEGATECALL (0xF4): Call with current contract's storage, sender, and value.
 /// Stack: [gas, addr, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opDelegatecall(ctx: *InstructionContext) void {
-    callImpl(ctx, false, .delegatecall);
+    callImpl(null, ctx, false, .delegatecall);
 }
 
 /// STATICCALL (0xFA): Read-only call (no state modifications allowed).
 /// Stack: [gas, addr, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opStaticcall(ctx: *InstructionContext) void {
-    callImpl(ctx, false, .staticcall);
+    callImpl(null, ctx, false, .staticcall);
 }
 
 /// CREATE (0xF0): Create a new contract.

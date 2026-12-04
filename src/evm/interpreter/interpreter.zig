@@ -20,6 +20,7 @@ const JournalCheckpoint = @import("context").JournalCheckpoint;
 const InstructionContext = @import("instruction_context.zig").InstructionContext;
 const Host = @import("host.zig").Host;
 const host_mod = @import("host.zig");
+const protocol_schedule = @import("protocol_schedule.zig");
 
 /// Input data for current execution context
 pub const InputsImpl = struct {
@@ -472,7 +473,7 @@ pub const Interpreter = struct {
     /// Run the interpreter until execution halts (no host).
     pub fn run(self: *Interpreter, table: *const InstructionTable) InstructionResult {
         var ctx = InstructionContext{ .interpreter = self };
-        runDispatch(self, table, &ctx, false);
+        runDispatch(self, table, &ctx, false, null);
         return self.result;
     }
 
@@ -492,7 +493,11 @@ pub const Interpreter = struct {
     /// Run the interpreter until execution halts or a sub-call is pending, with full host access.
     pub fn runWithHost(self: *Interpreter, table: *const InstructionTable, host: *Host) InstructionResult {
         var ctx = InstructionContext{ .interpreter = self, .host = host };
-        runDispatch(self, table, &ctx, true);
+        // One dispatch loop per fork the guest proves (see `dispatch_forks`); every other
+        // fork runs the generic loop, which reads the spec at run time.
+        switch (self.runtime_flags.spec_id) {
+            inline else => |spec| runDispatch(self, table, &ctx, true, comptime forkInstance(spec)),
+        }
         return self.result;
     }
 
@@ -538,6 +543,60 @@ pub const Interpreter = struct {
 // supplies opUnknown. Sound because the spec is fixed for the frame; worth it
 // only for opcodes hot enough that a register branch beats a table load plus
 // an indirect call (SHL/SHR/SAR, RETURNDATASIZE, PUSH0).
+
+// Per-fork instances: `runDispatch` is compiled once for each fork in `dispatch_forks`
+// with `fork` comptime-known, and once generically (`fork == null`). In a per-fork
+// instance every fork gate folds, and the host opcodes (SLOAD, SSTORE, the CALL family,
+// account queries) and fork-gated opcodes get their own arms that inline the handler with
+// the fork fixed, so their gas-schedule branches fold as well. The generic instance keeps
+// the invariant above.
+
+/// Forks with their own dispatch instance.
+const dispatch_forks = [_]primitives.SpecId{ .bpo2, .amsterdam };
+
+fn forkInstance(comptime spec: primitives.SpecId) ?primitives.SpecId {
+    inline for (dispatch_forks) |f| if (f == spec) return f;
+    return null;
+}
+
+/// `spec >= at`, comptime in a per-fork instance.
+inline fn atLeast(comptime fork: ?primitives.SpecId, spec: primitives.SpecId, comptime at: primitives.SpecId) bool {
+    if (fork) |f| return comptime primitives.isEnabledIn(f, at);
+    return primitives.isEnabledIn(spec, at);
+}
+
+/// Static gas of `op` under `fork`, from that fork's instruction table.
+fn forkStaticGas(comptime fork: primitives.SpecId, comptime op: u8) u64 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        const t = protocol_schedule.makeInstructionTable(fork);
+        if (t[op].func == &opUnknown) @compileError("opcode not enabled in this fork");
+        return t[op].static_gas;
+    }
+}
+
+/// A host or fork-gated opcode: a direct call to the handler specialised for `fork` in a
+/// per-fork instance (kept out of line so its body does not crowd the loop's registers),
+/// through the table in the generic one. Returns false if the interpreter halted.
+inline fn forkOp(
+    self: *Interpreter,
+    table: *const InstructionTable,
+    ctx: *InstructionContext,
+    r: *Regs,
+    comptime fork: ?primitives.SpecId,
+    comptime op: u8,
+    comptime handler: anytype,
+    args: anytype,
+) bool {
+    if (fork) |f| {
+        if (!charge(self, r, comptime forkStaticGas(f, op))) return false;
+        spill(self, r);
+        @call(.never_inline, handler, args);
+        reload(self, r);
+        return self.bytecode.isNotEnd();
+    }
+    return coldReg(self, table, ctx, op, r);
+}
 
 /// Fetch the opcode at `pc` from the code slice runDispatch resolves once per frame
 /// (`ExtBytecode.opcode()` would switch on the Bytecode union tag on every fetch).
@@ -709,8 +768,12 @@ fn runDispatch(
     table: *const InstructionTable,
     ctx: *InstructionContext,
     comptime check_pending: bool,
+    comptime fork: ?primitives.SpecId,
 ) void {
+    // The inline PUSH/DUP/SWAP/CALL prongs expand many arms of inlined helpers.
+    @setEvalBranchQuota(10_000);
     if (!self.bytecode.isNotEnd()) return;
+    const spec = primitives.specFor(fork, self.runtime_flags.spec_id);
     // Resolved once per frame (see opcodeAt) from the zero-padded executable copy, so
     // neither opcode fetch nor PUSH immediates check bounds.
     // A delegation designator is executable too (a delegation to a delegated account
@@ -728,11 +791,11 @@ fn runDispatch(
     // CODESIZE is the real length, not the padded one.
     const code_len = self.bytecode.bytes().len;
     // EIP-145. Loop-invariant: spec_id is fixed for the frame.
-    const has_shifts = primitives.isEnabledIn(self.runtime_flags.spec_id, .constantinople);
+    const has_shifts = atLeast(fork, spec, .constantinople);
     // EIP-3855. Loop-invariant like has_shifts.
-    const has_push0 = primitives.isEnabledIn(self.runtime_flags.spec_id, .shanghai);
+    const has_push0 = atLeast(fork, spec, .shanghai);
     // EIP-211. Loop-invariant like has_shifts.
-    const has_returndata = primitives.isEnabledIn(self.runtime_flags.spec_id, .byzantium);
+    const has_returndata = atLeast(fork, spec, .byzantium);
 
     var r = Regs{
         .pc = self.bytecode.pc,
@@ -1037,11 +1100,81 @@ fn runDispatch(
             }
             continue :sw opcodeAt(code, r.pc);
         },
+        // Host and fork-gated opcodes: inlined per fork, table-driven in the generic loop.
+        0x31 => { // BALANCE
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x31, opcodes.host_ops.balanceFor, .{ fork, ctx })) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x3B => { // EXTCODESIZE
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x3B, opcodes.host_ops.extcodesizeFor, .{ fork, ctx })) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x3F => { // EXTCODEHASH
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x3F, opcodes.host_ops.extcodehashFor, .{ fork, ctx })) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x47 => { // SELFBALANCE
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x47, opcodes.opSelfbalance, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x49 => { // BLOBHASH
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x49, opcodes.opBlobhash, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x1E => { // CLZ
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x1E, opcodes.opClz, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x54 => { // SLOAD
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x54, opcodes.host_ops.sloadFor, .{ fork, ctx })) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x55 => { // SSTORE
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x55, opcodes.host_ops.sstoreFor, .{ fork, ctx })) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x5C => { // TLOAD
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x5C, opcodes.opTload, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x5D => { // TSTORE
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x5D, opcodes.opTstore, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        0x5E => { // MCOPY
+            r.pc += 1;
+            if (!forkOp(self, table, ctx, &r, fork, 0x5E, opcodes.opMcopy, .{ctx})) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
+        // CALL family: may suspend the frame, so re-check `pending`.
+        inline 0xF1, 0xF2, 0xF4, 0xFA => |op| {
+            r.pc += 1;
+            const has_value = op == 0xF1 or op == 0xF2;
+            const scheme: CallScheme = switch (op) {
+                0xF1 => .call,
+                0xF2 => .callcode,
+                0xF4 => .delegatecall,
+                else => .staticcall,
+            };
+            if (!forkOp(self, table, ctx, &r, fork, op, opcodes.call_ops.callImpl, .{ fork, ctx, has_value, scheme })) return;
+            if (check_pending and self.pending != .none) return;
+            continue :sw opcodeAt(code, r.pc);
+        },
         // Cold path: table lookup + indirect call. Fork-gated opcodes (TLOAD/TSTORE
         // etc.) get opUnknown on old forks from the table.
         // Naming every cold value explicitly (rather than using `else`) keeps the jump
         // table dense over the whole u8 domain — no upper-bound compare needed.
-        0x04...0x0f, 0x1e, 0x1f, 0x20...0x2f, 0x31, 0x32, 0x37, 0x39...0x3c, 0x3e, 0x3f...0x4f, 0x54, 0x55, 0x5c...0x5e, 0xa0...0xff => |op| {
+        0x04...0x0f, 0x1f, 0x20...0x2f, 0x32, 0x37, 0x39, 0x3a, 0x3c, 0x3e, 0x40...0x46, 0x48, 0x4a...0x4f, 0xa0...0xf0, 0xf3, 0xf5...0xf9, 0xfb...0xff => |op| {
             r.pc += 1;
             if (!coldReg(self, table, ctx, op, &r)) return;
             // Only the cold path can suspend the frame, so this is the one arm
