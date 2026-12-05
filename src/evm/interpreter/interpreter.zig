@@ -1187,25 +1187,14 @@ fn runDispatch(
             if (check_pending and self.pending != .none) return;
             continue :sw opcodeAt(code, r.pc);
         },
-        // Cold path. Per-fork instance: a direct call to that fork's handler with its static
-        // gas folded. Generic instance: table lookup + indirect call (fork-gated opcodes get
-        // opUnknown on old forks from the table).
+        // Cold path: table lookup + indirect call. Fork-gated opcodes (TLOAD/TSTORE
+        // etc.) get opUnknown on old forks from the table. One arm for all of them: an arm
+        // per opcode measured costlier on real blocks than the indirect call it saves.
         // Naming every cold value explicitly (rather than using `else`) keeps the jump
         // table dense over the whole u8 domain — no upper-bound compare needed.
-        inline 0x04...0x0f, 0x1f, 0x20...0x2f, 0x32, 0x37, 0x39, 0x3a, 0x3c, 0x3e, 0x40...0x46, 0x48, 0x4a...0x4f, 0xa0...0xf0, 0xf3, 0xf5...0xf9, 0xfb...0xff => |op| {
+        0x04...0x0f, 0x1f, 0x20...0x2f, 0x32, 0x37, 0x39, 0x3a, 0x3c, 0x3e, 0x40...0x46, 0x48, 0x4a...0x4f, 0xa0...0xf0, 0xf3, 0xf5...0xf9, 0xfb...0xff => |op| {
             r.pc += 1;
-            if (fork) |f| {
-                const e = comptime forkTable(f)[op];
-                if (!charge(self, &r, e.static_gas)) return;
-                spill(self, &r);
-                switch (op) {
-                    0xF0 => opcodes.call_ops.createFor(f, DB, ctx),
-                    0xF5 => opcodes.call_ops.create2For(f, DB, ctx),
-                    else => e.func(ctx),
-                }
-                reload(self, &r);
-                if (!self.bytecode.isNotEnd()) return;
-            } else if (!coldReg(self, table, ctx, op, &r)) return;
+            if (!coldReg(self, table, ctx, op, &r)) return;
             // Only the cold path can suspend the frame, so this is the one arm
             // that has to re-check `pending`.
             if (self.bytecode.isNotEnd() and (!check_pending or self.pending == .none))
