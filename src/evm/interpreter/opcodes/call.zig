@@ -25,15 +25,16 @@ const PendingCreateData = interp_mod.PendingCreateData;
 /// `fork` is the spec a per-fork dispatch instance was compiled for (null: the frame's spec).
 pub fn callImpl(
     comptime fork: ?primitives.SpecId,
+    comptime DB: ?type,
     ctx: *InstructionContext,
     comptime has_value: bool,
     comptime scheme: CallScheme,
 ) void {
     const gas_call: std.builtin.CallModifier = if (fork != null) .always_inline else .auto;
-    const h = ctx.host orelse {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
 
     const stack_items: usize = if (has_value) 7 else 6;
@@ -393,39 +394,39 @@ pub fn resumeCreate(interp: *Interpreter, result: host_module.CreateResult) void
 /// CALL (0xF1): Call a contract.
 /// Stack: [gas, addr, value, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opCall(ctx: *InstructionContext) void {
-    callImpl(null, ctx, true, .call);
+    callImpl(null, null, ctx, true, .call);
 }
 
 /// CALLCODE (0xF2): Call with current contract's storage context.
 /// Stack: [gas, addr, value, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opCallcode(ctx: *InstructionContext) void {
-    callImpl(null, ctx, true, .callcode);
+    callImpl(null, null, ctx, true, .callcode);
 }
 
 /// DELEGATECALL (0xF4): Call with current contract's storage, sender, and value.
 /// Stack: [gas, addr, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opDelegatecall(ctx: *InstructionContext) void {
-    callImpl(null, ctx, false, .delegatecall);
+    callImpl(null, null, ctx, false, .delegatecall);
 }
 
 /// STATICCALL (0xFA): Read-only call (no state modifications allowed).
 /// Stack: [gas, addr, argsOff, argsSize, retOff, retSize] -> [success]
 pub fn opStaticcall(ctx: *InstructionContext) void {
-    callImpl(null, ctx, false, .staticcall);
+    callImpl(null, null, ctx, false, .staticcall);
 }
 
 /// CREATE (0xF0): Create a new contract.
 /// Stack: [value, offset, size] -> [addr]
 pub fn opCreate(ctx: *InstructionContext) void {
-    createFor(null, ctx);
+    createFor(null, null, ctx);
 }
 
 /// CREATE for one fork (comptime) or for the frame's spec (null).
-pub fn createFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+pub fn createFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(3)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -586,15 +587,15 @@ pub fn createFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) vo
 /// CREATE2 (0xF5): Create a new contract with deterministic address.
 /// Stack: [value, offset, size, salt] -> [addr]
 pub fn opCreate2(ctx: *InstructionContext) void {
-    create2For(null, ctx);
+    create2For(null, null, ctx);
 }
 
 /// CREATE2 for one fork (comptime) or for the frame's spec (null).
-pub fn create2For(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+pub fn create2For(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(4)) {
         ctx.interpreter.halt(.stack_underflow);

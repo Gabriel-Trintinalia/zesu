@@ -424,7 +424,7 @@ pub const MainnetHandler = struct {
                                 return fr;
                             }
                         }
-                        const ir = try executeIterative(root_interp, &host, &return_data_buf);
+                        const ir = try executeIterative(DB, root_interp, &host, &return_data_buf);
                         const cr = host.finalizeCreate(s.checkpoint, s.new_addr, ir.raw_result, ir.gas_remaining, ir.gas_refunded, ir.return_data, spec, false, ir.reservoir_remaining);
                         const cr_status: main.ExecutionStatus = if (cr.success) .Success else if (cr.is_revert) .Revert else .Halt;
                         var exec_result = main.ExecutionResult.new(cr_status, 0);
@@ -686,7 +686,7 @@ pub const MainnetHandler = struct {
                         return fr;
                     }
                 }
-                const ir = try executeIterative(root_interp, &host, &return_data_buf);
+                const ir = try executeIterative(DB, root_interp, &host, &return_data_buf);
 
                 if (ir.raw_result.isSuccess()) {
                     ctx.journaled_state.checkpointCommit();
@@ -884,6 +884,7 @@ const FrameEntry = struct {
 /// sub-frames by pushing/popping FrameEntry items instead of recursing natively.
 /// `return_data_buf` is owned by the caller and accumulates return data.
 fn executeIterative(
+    comptime DB: type,
     root_interp: interpreter_mod.Interpreter,
     host: *interpreter_mod.Host,
     return_data_buf: *std.ArrayList(u8),
@@ -908,7 +909,7 @@ fn executeIterative(
         const frame = &frames.items[frames.items.len - 1];
         const spec = frame.interp.runtime_flags.spec_id;
 
-        _ = frame.interp.runWithHost(schedule, host);
+        _ = frame.interp.runWithHostDb(schedule, host, DB);
 
         if (frame.interp.pending != .none) {
             // Sub-frame needed. The opcode already called setupCall/setupCreate and stored

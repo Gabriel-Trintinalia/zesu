@@ -473,7 +473,7 @@ pub const Interpreter = struct {
     /// Run the interpreter until execution halts (no host).
     pub fn run(self: *Interpreter, table: *const InstructionTable) InstructionResult {
         var ctx = InstructionContext{ .interpreter = self };
-        runDispatch(self, table, &ctx, false, null);
+        runDispatch(self, table, &ctx, false, null, null);
         return self.result;
     }
 
@@ -492,11 +492,20 @@ pub const Interpreter = struct {
 
     /// Run the interpreter until execution halts or a sub-call is pending, with full host access.
     pub fn runWithHost(self: *Interpreter, table: *const InstructionTable, host: *Host) InstructionResult {
+        return self.runWithHostDb(table, host, null);
+    }
+
+    /// `runWithHost` for a host whose journal is `Journal(DB)`: the per-fork instances then
+    /// reach the journal by direct calls (see `host.HostOps`).
+    pub fn runWithHostDb(self: *Interpreter, table: *const InstructionTable, host: *Host, comptime DB: ?type) InstructionResult {
         var ctx = InstructionContext{ .interpreter = self, .host = host };
         // One dispatch loop per fork the guest proves (see `dispatch_forks`); every other
         // fork runs the generic loop, which reads the spec at run time.
         switch (self.runtime_flags.spec_id) {
-            inline else => |spec| runDispatch(self, table, &ctx, true, comptime forkInstance(spec)),
+            inline else => |spec| if (comptime forkInstance(spec)) |f|
+                runDispatch(self, table, &ctx, true, f, DB)
+            else
+                runDispatch(self, table, &ctx, true, null, null),
         }
         return self.result;
     }
@@ -776,6 +785,7 @@ fn runDispatch(
     ctx: *InstructionContext,
     comptime check_pending: bool,
     comptime fork: ?primitives.SpecId,
+    comptime DB: ?type,
 ) void {
     // The inline PUSH/DUP/SWAP/CALL prongs expand many arms of inlined helpers.
     @setEvalBranchQuota(10_000);
@@ -1110,22 +1120,22 @@ fn runDispatch(
         // Host and fork-gated opcodes: inlined per fork, table-driven in the generic loop.
         0x31 => { // BALANCE
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x31, opcodes.host_ops.balanceFor, .{ fork, ctx })) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x31, opcodes.host_ops.balanceFor, .{ fork, DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x3B => { // EXTCODESIZE
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x3B, opcodes.host_ops.extcodesizeFor, .{ fork, ctx })) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x3B, opcodes.host_ops.extcodesizeFor, .{ fork, DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x3F => { // EXTCODEHASH
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x3F, opcodes.host_ops.extcodehashFor, .{ fork, ctx })) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x3F, opcodes.host_ops.extcodehashFor, .{ fork, DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x47 => { // SELFBALANCE
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x47, opcodes.opSelfbalance, .{ctx})) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x47, opcodes.host_ops.selfbalanceFor, .{ DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x49 => { // BLOBHASH
@@ -1140,22 +1150,22 @@ fn runDispatch(
         },
         0x54 => { // SLOAD
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x54, opcodes.host_ops.sloadFor, .{ fork, ctx })) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x54, opcodes.host_ops.sloadFor, .{ fork, DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x55 => { // SSTORE
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x55, opcodes.host_ops.sstoreFor, .{ fork, ctx })) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x55, opcodes.host_ops.sstoreFor, .{ fork, DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x5C => { // TLOAD
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x5C, opcodes.opTload, .{ctx})) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x5C, opcodes.host_ops.tloadFor, .{ DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x5D => { // TSTORE
             r.pc += 1;
-            if (!forkOp(self, table, ctx, &r, fork, 0x5D, opcodes.opTstore, .{ctx})) return;
+            if (!forkOp(self, table, ctx, &r, fork, 0x5D, opcodes.host_ops.tstoreFor, .{ DB, ctx })) return;
             continue :sw opcodeAt(code, r.pc);
         },
         0x5E => { // MCOPY
@@ -1173,7 +1183,7 @@ fn runDispatch(
                 0xF4 => .delegatecall,
                 else => .staticcall,
             };
-            if (!forkOp(self, table, ctx, &r, fork, op, opcodes.call_ops.callImpl, .{ fork, ctx, has_value, scheme })) return;
+            if (!forkOp(self, table, ctx, &r, fork, op, opcodes.call_ops.callImpl, .{ fork, DB, ctx, has_value, scheme })) return;
             if (check_pending and self.pending != .none) return;
             continue :sw opcodeAt(code, r.pc);
         },
@@ -1189,8 +1199,8 @@ fn runDispatch(
                 if (!charge(self, &r, e.static_gas)) return;
                 spill(self, &r);
                 switch (op) {
-                    0xF0 => opcodes.call_ops.createFor(f, ctx),
-                    0xF5 => opcodes.call_ops.create2For(f, ctx),
+                    0xF0 => opcodes.call_ops.createFor(f, DB, ctx),
+                    0xF5 => opcodes.call_ops.create2For(f, DB, ctx),
                     else => e.func(ctx),
                 }
                 reload(self, &r);

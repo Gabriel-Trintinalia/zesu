@@ -716,7 +716,175 @@ pub const Host = struct {
             },
         }
     }
+
+    /// This host with the journal's database type fixed at compile time (see `HostOps`).
+    pub inline fn ops(self: *Host, comptime DB: ?type) HostOps(DB) {
+        return .{ .host = self, .block = self.block };
+    }
 };
+
+fn Ret(comptime f: anytype) type {
+    return @typeInfo(@TypeOf(f)).@"fn".return_type.?;
+}
+
+/// The journal calls a hot handler makes, with the database type `DB` known at compile time:
+/// each one is a direct, inlinable call on `Journal(DB)` instead of a vtable call through the
+/// type-erased journal. `DB == null` forwards to the `Host` methods. Results match `Host`'s.
+pub fn HostOps(comptime DB: ?type) type {
+    return struct {
+        host: *Host,
+        block: *context_mod.BlockEnv,
+
+        const Self = @This();
+
+        inline fn j(s: Self) *context_mod.Journal(DB.?) {
+            return @ptrCast(@alignCast(s.host.js));
+        }
+
+        inline fn dbError(s: Self) void {
+            s.host.ctx_error.* = context_mod.ContextError.database_error;
+        }
+
+        pub inline fn isAddressCold(s: Self, addr: primitives.Address) bool {
+            if (DB == null) return s.host.isAddressCold(addr);
+            return s.j().isAddressCold(addr);
+        }
+
+        pub inline fn isStorageCold(s: Self, addr: primitives.Address, key: primitives.StorageKey) bool {
+            if (DB == null) return s.host.isStorageCold(addr, key);
+            return s.j().isStorageCold(addr, key);
+        }
+
+        pub inline fn sloadProbe(s: Self, addr: primitives.Address, key: primitives.StorageKey) context_mod.SloadProbe {
+            if (DB == null) return s.host.sloadProbe(addr, key);
+            return s.j().sloadProbe(addr, key);
+        }
+
+        pub inline fn accountInfo(s: Self, addr: primitives.Address) Ret(Host.accountInfo) {
+            if (DB == null) return s.host.accountInfo(addr);
+            const load = s.j().loadAccountInfoSkipColdLoad(addr, false, false) catch {
+                s.dbError();
+                return null;
+            };
+            return .{ .balance = load.info.balance, .is_cold = load.is_cold, .is_empty = load.is_empty };
+        }
+
+        pub inline fn selfBalance(s: Self, addr: primitives.Address) ?primitives.U256 {
+            if (DB == null) return s.host.selfBalance(addr);
+            return s.j().selfBalance(addr) catch {
+                s.dbError();
+                return null;
+            };
+        }
+
+        pub inline fn codeInfo(s: Self, addr: primitives.Address) Ret(Host.codeInfo) {
+            if (DB == null) return s.host.codeInfo(addr);
+            const load = s.j().loadAccountWithCode(addr) catch {
+                s.dbError();
+                return null;
+            };
+            const acc = load.data;
+            return .{
+                .bytecode = if (acc.info.code) |c| c else bytecode_mod.Bytecode.new(),
+                .code_hash = acc.info.code_hash,
+                .is_cold = load.is_cold,
+            };
+        }
+
+        pub inline fn accountInfoWithCode(s: Self, addr: primitives.Address) Ret(Host.accountInfoWithCode) {
+            if (DB == null) return s.host.accountInfoWithCode(addr);
+            const load = s.j().loadAccountWithCode(addr) catch {
+                s.dbError();
+                return null;
+            };
+            const acc = load.data;
+            return .{
+                .balance = acc.info.balance,
+                .is_cold = load.is_cold,
+                .is_empty = acc.stateClearAwareIsEmpty(s.host.cfg.spec),
+                .bytecode = if (acc.info.code) |c| c else bytecode_mod.Bytecode.new(),
+                .code_hash = acc.info.code_hash,
+            };
+        }
+
+        pub inline fn extCodeHash(s: Self, addr: primitives.Address) Ret(Host.extCodeHash) {
+            if (DB == null) return s.host.extCodeHash(addr);
+            const load = s.j().loadAccountInfoSkipColdLoad(addr, false, false) catch {
+                s.dbError();
+                return null;
+            };
+            return .{ .hash = load.info.code_hash, .is_cold = load.is_cold, .is_empty = load.is_empty };
+        }
+
+        pub inline fn sload(s: Self, addr: primitives.Address, key: primitives.U256) Ret(Host.sload) {
+            if (DB == null) return s.host.sload(addr, key);
+            const load = s.j().sload(addr, key) catch {
+                s.dbError();
+                return null;
+            };
+            return .{ .value = load.data, .is_cold = load.is_cold };
+        }
+
+        pub inline fn sstore(s: Self, addr: primitives.Address, key: primitives.U256, val: primitives.U256) Ret(Host.sstore) {
+            if (DB == null) return s.host.sstore(addr, key, val);
+            const result = s.j().sstore(addr, key, val) catch {
+                s.dbError();
+                return null;
+            };
+            return .{
+                .original = result.data.original_value,
+                .current = result.data.present_value,
+                .new = result.data.new_value,
+                .is_cold = result.is_cold,
+            };
+        }
+
+        pub inline fn tload(s: Self, addr: primitives.Address, key: primitives.U256) primitives.U256 {
+            if (DB == null) return s.host.tload(addr, key);
+            return s.j().tload(addr, key);
+        }
+
+        pub inline fn tstore(s: Self, addr: primitives.Address, key: primitives.U256, val: primitives.U256) void {
+            if (DB == null) return s.host.tstore(addr, key, val);
+            s.j().tstore(addr, key, val);
+        }
+
+        pub inline fn setupCall(s: Self, inputs: CallInputs, frame_depth: usize) Host.CallSetupResult {
+            if (DB == null) return s.host.setupCall(inputs, frame_depth);
+            return setupCallCore(s.j(), s.host, inputs, frame_depth);
+        }
+
+        pub inline fn setupCreate(
+            s: Self,
+            caller: primitives.Address,
+            value: primitives.U256,
+            init_code: []const u8,
+            gas_limit: u64,
+            is_create2: bool,
+            salt: primitives.U256,
+            skip_nonce_bump: bool,
+            frame_depth: usize,
+            is_opcode_create: bool,
+            known_addr: ?primitives.Address,
+        ) Host.CreateSetupResult {
+            if (DB == null) return s.host.setupCreate(caller, value, init_code, gas_limit, is_create2, salt, skip_nonce_bump, frame_depth, is_opcode_create, known_addr);
+            return setupCreateCore(s.j(), s.host, caller, value, init_code, gas_limit, is_create2, salt, skip_nonce_bump, frame_depth, is_opcode_create, known_addr);
+        }
+
+        pub inline fn recordCreateTarget(
+            s: Self,
+            caller: primitives.Address,
+            value: primitives.U256,
+            init_code: []const u8,
+            is_create2: bool,
+            salt: primitives.U256,
+            frame_depth: usize,
+        ) ?Host.CreateTarget {
+            if (DB == null) return s.host.recordCreateTarget(caller, value, init_code, is_create2, salt, frame_depth);
+            return recordCreateTargetCore(s.j(), s.host, caller, value, init_code, is_create2, salt, frame_depth);
+        }
+    };
+}
 
 // ─── Core implementations (anytype journal — shared across DB types) ─────────
 

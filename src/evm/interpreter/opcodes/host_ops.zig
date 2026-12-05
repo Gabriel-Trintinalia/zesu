@@ -15,16 +15,16 @@ const alloc_mod = @import("zesu_allocator");
 /// Stack: [addr] -> [balance]
 /// Gas: pre-Berlin 400 static; Berlin+ dynamic warm/cold
 pub fn opBalance(ctx: *InstructionContext) void {
-    balanceFor(null, ctx);
+    balanceFor(null, null, ctx);
 }
 
 /// BALANCE for one fork (comptime) or for the frame's spec (null).
-pub fn balanceFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+pub fn balanceFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
     const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
-    const h = ctx.host orelse {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(1)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -56,10 +56,15 @@ pub fn balanceFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) v
 /// SELFBALANCE (0x47): Push the balance of the currently executing contract.
 /// Stack: [] -> [balance]   Gas: 5 (G_LOW, dispatch, Istanbul+)
 pub fn opSelfbalance(ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+    selfbalanceFor(null, ctx);
+}
+
+/// SELFBALANCE with the journal's database type known at compile time (null: vtable).
+pub fn selfbalanceFor(comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasSpace(1)) {
         ctx.interpreter.halt(.stack_overflow);
@@ -77,16 +82,16 @@ pub fn opSelfbalance(ctx: *InstructionContext) void {
 /// Stack: [addr] -> [size]
 /// Gas: pre-Berlin 700 static; Berlin+ dynamic warm/cold
 pub fn opExtcodesize(ctx: *InstructionContext) void {
-    extcodesizeFor(null, ctx);
+    extcodesizeFor(null, null, ctx);
 }
 
 /// EXTCODESIZE for one fork (comptime) or for the frame's spec (null).
-pub fn extcodesizeFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+pub fn extcodesizeFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
     const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
-    const h = ctx.host orelse {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(1)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -215,16 +220,16 @@ pub fn opExtcodecopy(ctx: *InstructionContext) void {
 /// Stack: [addr] -> [hash]
 /// Gas: Istanbul: 700 static; Berlin+ dynamic warm/cold
 pub fn opExtcodehash(ctx: *InstructionContext) void {
-    extcodehashFor(null, ctx);
+    extcodehashFor(null, null, ctx);
 }
 
 /// EXTCODEHASH for one fork (comptime) or for the frame's spec (null).
-pub fn extcodehashFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
+pub fn extcodehashFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
     const spec = primitives.specFor(fork, ctx.interpreter.runtime_flags.spec_id);
-    const h = ctx.host orelse {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(1)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -287,15 +292,15 @@ pub fn opBlockhash(ctx: *InstructionContext) void {
 /// Stack: [key] -> [value]
 /// Gas: dynamic based on cold/warm and spec
 pub fn opSload(ctx: *InstructionContext) void {
-    sloadFor(null, ctx);
+    sloadFor(null, null, ctx);
 }
 
 /// SLOAD for one fork (comptime) or for the frame's spec (null).
-pub fn sloadFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+pub fn sloadFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(1)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -337,15 +342,15 @@ pub fn sloadFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) voi
 /// Stack: [key, value] -> []
 /// Gas: complex EIP-2200/EIP-2929 calculation
 pub fn opSstore(ctx: *InstructionContext) void {
-    sstoreFor(null, ctx);
+    sstoreFor(null, null, ctx);
 }
 
 /// SSTORE for one fork (comptime) or for the frame's spec (null).
-pub fn sstoreFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+pub fn sstoreFor(comptime fork: ?primitives.SpecId, comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
 
     // Static call check
     if (ctx.interpreter.runtime_flags.is_static) {
@@ -429,10 +434,15 @@ pub fn sstoreFor(comptime fork: ?primitives.SpecId, ctx: *InstructionContext) vo
 /// TLOAD (0x5C): Load a word from transient storage (EIP-1153, Cancun+).
 /// Stack: [key] -> [value]   Gas: 100 (WARM_SLOAD, dispatch)
 pub fn opTload(ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+    tloadFor(null, ctx);
+}
+
+/// TLOAD with the journal's database type known at compile time (null: vtable).
+pub fn tloadFor(comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
     const stack = &ctx.interpreter.stack;
     if (!stack.hasItems(1)) {
         ctx.interpreter.halt(.stack_underflow);
@@ -447,10 +457,15 @@ pub fn opTload(ctx: *InstructionContext) void {
 /// TSTORE (0x5D): Save a word to transient storage (EIP-1153, Cancun+).
 /// Stack: [key, value] -> []   Gas: 100 (WARM_SLOAD, dispatch)
 pub fn opTstore(ctx: *InstructionContext) void {
-    const h = ctx.host orelse {
+    tstoreFor(null, ctx);
+}
+
+/// TSTORE with the journal's database type known at compile time (null: vtable).
+pub fn tstoreFor(comptime DB: ?type, ctx: *InstructionContext) void {
+    const h = (ctx.host orelse {
         ctx.interpreter.halt(.invalid_opcode);
         return;
-    };
+    }).ops(DB);
 
     // Static call check
     if (ctx.interpreter.runtime_flags.is_static) {
